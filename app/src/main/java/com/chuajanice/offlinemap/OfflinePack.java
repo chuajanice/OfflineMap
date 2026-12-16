@@ -2,6 +2,7 @@ package com.chuajanice.offlinemap;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.content.Context;
 import android.net.Uri;
 import java.util.*;
@@ -17,17 +18,88 @@ final class OfflinePack implements Closeable {
             if(!"1".equals(meta("format")))throw new IllegalArgumentException("Unsupported offline map format");
             title=meta("title");south=Double.parseDouble(meta("south"));west=Double.parseDouble(meta("west"));north=Double.parseDouble(meta("north"));east=Double.parseDouble(meta("east"));
             if(!new Geo.Point(south,west).valid()||!new Geo.Point(north,east).valid()||north<=south||east<=west)throw new IllegalArgumentException("Invalid map bounds");
-            for(String table:new String[]{"nodes","edges","places","features","feature_bounds","node_bounds"})try(Cursor c=db.rawQuery("SELECT * FROM "+table+" LIMIT 0",null)){}
+            for(String table:new String[]{"nodes","edges","places","features","feature_bounds","node_bounds"})try(Cursor c=db.rawQuery("SELECT * FROM "+table+" LIMIT 0",null)){c.getCount();}
         }catch(RuntimeException e){db.close();throw e;}
     }
     String meta(String k){try(Cursor c=db.rawQuery("SELECT value FROM metadata WHERE key=?",new String[]{k})){if(c.moveToFirst())return c.getString(0);throw new IllegalArgumentException("Missing "+k);}}
     boolean contains(Geo.Point p){return p!=null&&p.lat>=south&&p.lat<=north&&p.lon>=west&&p.lon<=east;}
     static File file(Context c){return new File(c.getFilesDir(),"region.offlinemap");}
+    /** Detect the old pack from sqlite_master, without opening its virtual tables. */
+    static boolean legacy(File f)throws IOException{
+        try(SQLiteDatabase check=SQLiteDatabase.openDatabase(f.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
+            try(Cursor c=check.rawQuery("SELECT sql FROM sqlite_master WHERE name='feature_bounds'",null)){
+                if(!c.moveToFirst()||c.isNull(0))throw new IOException("Missing map bounds");
+                return c.getString(0).toUpperCase(Locale.ROOT).contains("VIRTUAL TABLE");
+            }
+        }
+    }
+    static void validate(File f)throws Exception{
+        if(f.length()>MAX_BYTES)throw new IOException("Map exceeds the 180 MB limit.");
+        try(OfflinePack pack=new OfflinePack(f)){
+            try(Cursor ck=pack.db.rawQuery("PRAGMA quick_check(1)",null)){if(!ck.moveToFirst()||!"ok".equals(ck.getString(0)))throw new IOException("Damaged map file");}
+            try(Cursor ck=pack.db.rawQuery("SELECT (SELECT count(*) FROM features),(SELECT count(*) FROM feature_bounds),(SELECT count(*) FROM nodes),(SELECT count(*) FROM edges)",null)){
+                if(!ck.moveToFirst()||ck.getLong(0)<=0||ck.getLong(0)!=ck.getLong(1)||ck.getLong(2)<=0||ck.getLong(3)<=0)throw new IOException("Missing offline map data");
+            }
+        }
+    }
+    /** Rebuild an old file using ordinary SQLite tables only. No R-tree calls are made. */
+    static void convertLegacy(File source,File converted)throws Exception{
+        converted.delete();
+        try(SQLiteDatabase d=SQLiteDatabase.openDatabase(converted.getAbsolutePath(),null,SQLiteDatabase.CREATE_IF_NECESSARY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
+            d.execSQL("ATTACH DATABASE ? AS legacy",new Object[]{source.getAbsolutePath()});
+            d.beginTransaction();
+            try{
+                d.execSQL("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
+                d.execSQL("CREATE TABLE nodes(id INTEGER PRIMARY KEY,lat REAL NOT NULL,lon REAL NOT NULL,mode INTEGER NOT NULL)");
+                d.execSQL("CREATE TABLE edges(src INTEGER,dst INTEGER,meters REAL,car REAL,bike REAL,walk REAL)");
+                d.execSQL("CREATE TABLE places(id INTEGER PRIMARY KEY,name TEXT,address TEXT,lat REAL,lon REAL)");
+                d.execSQL("CREATE TABLE features(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,geometry TEXT,minzoom INTEGER)");
+                d.execSQL("CREATE TABLE feature_bounds(id INTEGER PRIMARY KEY,minlat REAL NOT NULL,maxlat REAL NOT NULL,minlon REAL NOT NULL,maxlon REAL NOT NULL)");
+                d.execSQL("INSERT INTO metadata SELECT key,value FROM legacy.metadata");
+                d.execSQL("INSERT INTO nodes SELECT id,lat,lon,mode FROM legacy.nodes");
+                d.execSQL("INSERT INTO edges SELECT src,dst,meters,car,bike,walk FROM legacy.edges");
+                d.execSQL("INSERT INTO places SELECT id,name,address,lat,lon FROM legacy.places");
+                d.execSQL("INSERT INTO features SELECT id,kind,name,geometry,minzoom FROM legacy.features");
+                try(Cursor rows=d.rawQuery("SELECT id,geometry FROM features ORDER BY id",null);
+                    SQLiteStatement put=d.compileStatement("INSERT INTO feature_bounds VALUES(?,?,?,?,?)")){
+                    while(rows.moveToNext()){
+                        if(Thread.currentThread().isInterrupted())throw new IOException("Import cancelled");
+                        PortableBounds b=PortableBounds.parse(rows.getString(1));
+                        put.bindLong(1,rows.getLong(0));put.bindDouble(2,b.minLat);put.bindDouble(3,b.maxLat);put.bindDouble(4,b.minLon);put.bindDouble(5,b.maxLon);put.executeInsert();
+                    }
+                }
+                d.execSQL("CREATE INDEX nodes_lat_lon ON nodes(lat,lon)");
+                d.execSQL("CREATE INDEX edges_src ON edges(src)");
+                d.execSQL("CREATE INDEX feature_bounds_extent ON feature_bounds(minlat,maxlat,minlon,maxlon)");
+                d.execSQL("CREATE VIEW node_bounds AS SELECT id,lat AS minlat,lat AS maxlat,lon AS minlon,lon AS maxlon FROM nodes");
+                d.execSQL("INSERT OR REPLACE INTO metadata VALUES('spatial_index','portable-btree')");
+                d.setTransactionSuccessful();
+            }finally{d.endTransaction();}
+            d.execSQL("DETACH DATABASE legacy");
+        }
+    }
+    static OfflinePack openInstalled(Context c)throws Exception{
+        File target=file(c),converted=new File(c.getFilesDir(),"region.converted");
+        if(!legacy(target))return new OfflinePack(target);
+        try{
+            convertLegacy(target,converted);validate(converted);
+            if(!converted.renameTo(target))throw new IOException("Could not upgrade installed map; original kept.");
+            return new OfflinePack(target);
+        }finally{converted.delete();}
+    }
     static OfflinePack importFile(Context c,Uri uri)throws Exception{
-        File tmp=new File(c.getFilesDir(),"region.incoming"),target=file(c);
-        try{try(InputStream in=c.getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(tmp)){if(in==null)throw new IOException("Cannot open file");byte[] buf=new byte[65536];int n;long total=0;while((n=in.read(buf))!=-1){total+=n;if(total>MAX_BYTES)throw new IOException("Pack exceeds 180 MB. Use a smaller area.");out.write(buf,0,n);}}try(OfflinePack pack=new OfflinePack(tmp)){try(Cursor ck=pack.db.rawQuery("PRAGMA quick_check(1)",null)){if(!ck.moveToFirst()||!"ok".equals(ck.getString(0)))throw new IOException("Damaged pack");}}
-            if(!tmp.renameTo(target))throw new IOException("Cannot install map");return new OfflinePack(target);
-        }finally{tmp.delete();}
+        File tmp=new File(c.getFilesDir(),"region.incoming"),converted=new File(c.getFilesDir(),"region.converted"),target=file(c);
+        try{
+            try(InputStream in=c.getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(tmp)){
+                if(in==null)throw new IOException("Cannot open file");byte[] buf=new byte[65536];int n;long total=0;
+                while((n=in.read(buf))!=-1){total+=n;if(total>MAX_BYTES)throw new IOException("Pack exceeds 180 MB. Use a smaller area.");out.write(buf,0,n);}
+            }
+            File ready=tmp;
+            if(legacy(tmp)){convertLegacy(tmp,converted);ready=converted;}
+            validate(ready);
+            if(!ready.renameTo(target))throw new IOException("Cannot install map; existing map was kept.");
+            return new OfflinePack(target);
+        }finally{tmp.delete();converted.delete();}
     }
     List<Geo.Place> search(String q,Geo.Point around){
         List<Geo.Place> out=new ArrayList<>();String needle="%"+q.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
@@ -46,7 +118,7 @@ final class OfflinePack implements Closeable {
     Geo.Point node(long id){try(Cursor c=db.rawQuery("SELECT lat,lon FROM nodes WHERE id=?",new String[]{""+id})){if(c.moveToFirst())return new Geo.Point(c.getDouble(0),c.getDouble(1));}throw new IllegalStateException("Missing road node");}
     long nearest(Geo.Point p,int mode)throws IOException{
         double best=Double.POSITIVE_INFINITY;long id=-1;
-        for(double span:new double[]{0.002,0.006,0.015}){try(Cursor c=db.rawQuery("SELECT n.id,n.lat,n.lon FROM node_bounds b JOIN nodes n ON n.id=b.id WHERE b.maxlat>=? AND b.minlat<=? AND b.maxlon>=? AND b.minlon<=? AND (n.mode & ?) != 0 LIMIT 5000",new String[]{""+(p.lat-span),""+(p.lat+span),""+(p.lon-span),""+(p.lon+span),""+mode})){while(c.moveToNext()){double d=Geo.distance(p,new Geo.Point(c.getDouble(1),c.getDouble(2)));if(d<best){best=d;id=c.getLong(0);}}}if(best<200)break;}
+        for(double span:new double[]{0.002,0.006,0.015}){try(Cursor c=db.rawQuery("SELECT id,lat,lon FROM nodes WHERE lat>=? AND lat<=? AND lon>=? AND lon<=? AND (mode & ?) != 0",new String[]{""+(p.lat-span),""+(p.lat+span),""+(p.lon-span),""+(p.lon+span),""+mode})){while(c.moveToNext()){double d=Geo.distance(p,new Geo.Point(c.getDouble(1),c.getDouble(2)));if(d<best){best=d;id=c.getLong(0);}}}if(best<200)break;}
         if(id<0||best>600)throw new IOException("No mapped road for this travel mode near an endpoint (within 600 m).");
         return id;
     }

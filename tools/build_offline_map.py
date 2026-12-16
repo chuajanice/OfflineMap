@@ -25,12 +25,14 @@ PRAGMA journal_mode=OFF;
 PRAGMA synchronous=OFF;
 CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE nodes(id INTEGER PRIMARY KEY,lat REAL NOT NULL,lon REAL NOT NULL,mode INTEGER NOT NULL);
-CREATE VIRTUAL TABLE node_bounds USING rtree(id,minlat,maxlat,minlon,maxlon);
+CREATE INDEX nodes_lat_lon ON nodes(lat,lon);
+CREATE VIEW node_bounds AS SELECT id,lat AS minlat,lat AS maxlat,lon AS minlon,lon AS maxlon FROM nodes;
 CREATE TABLE edges(src INTEGER,dst INTEGER,meters REAL,car REAL,bike REAL,walk REAL);
 CREATE INDEX edges_src ON edges(src);
 CREATE TABLE places(id INTEGER PRIMARY KEY,name TEXT,address TEXT,lat REAL,lon REAL);
 CREATE TABLE features(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,geometry TEXT,minzoom INTEGER);
-CREATE VIRTUAL TABLE feature_bounds USING rtree(id,minlat,maxlat,minlon,maxlon);
+CREATE TABLE feature_bounds(id INTEGER PRIMARY KEY,minlat REAL NOT NULL,maxlat REAL NOT NULL,minlon REAL NOT NULL,maxlon REAL NOT NULL);
+CREATE INDEX feature_bounds_extent ON feature_bounds(minlat,maxlat,minlon,maxlon);
 """
 
 def distance(a,b):
@@ -90,7 +92,7 @@ def build(source,output,title):
     db=None
     try:
         db=sqlite3.connect(tmp);db.executescript(SCHEMA)
-        db.executemany('INSERT INTO metadata VALUES (?,?)',[(k,str(v)) for k,v in dict(format=1,title=title,south=south,north=north,west=west,east=east,attribution='© OpenStreetMap contributors; ODbL 1.0').items()])
+        db.executemany('INSERT INTO metadata VALUES (?,?)',[(k,str(v)) for k,v in dict(format=1,spatial_index='portable-btree',title=title,south=south,north=north,west=west,east=east,attribution='© OpenStreetMap contributors; ODbL 1.0').items()])
         def feature(kind,name,pts,zoom):
             if not pts:return
             # Split lengthy polylines so a single draw never contains huge geometry.
@@ -165,7 +167,7 @@ def build(source,output,title):
             except ValueError:level=10
             place(name,t,p,7 if level<=4 else 10 if level<=6 else 12 if level<=8 else 14)
         for i,mask in masks.items():
-            a,b=nodes[i][0];db.execute('INSERT INTO nodes VALUES(?,?,?,?)',(i,a,b,mask));db.execute('INSERT INTO node_bounds VALUES(?,?,?,?,?)',(i,a,a,b,b))
+            a,b=nodes[i][0];db.execute('INSERT INTO nodes VALUES(?,?,?,?)',(i,a,b,mask))
         if not edge_count:raise ValueError('No routable roads found in the extract.')
         db.commit();db.close();db=None
         if os.path.getsize(tmp)>MAX_FILE:raise ValueError('Pack exceeds 180 MB. Crop to a smaller area.')

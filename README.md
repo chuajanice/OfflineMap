@@ -1,4 +1,4 @@
-# OfflineMap — Android 0.1.0
+# OfflineMap — Android 0.1.1
 
 OfflineMap is a minimal, native Android map and personal GPS-tracking app. It uses a white/blue theme by default, dark mode, and an adjustable accent color. It does not require a login, backend server, paid Google Maps API key, or Google Play Services. Android 8.0 (API 26) or newer is required.
 
@@ -13,12 +13,19 @@ OfflineMap is a minimal, native Android map and personal GPS-tracking app. It us
 
 Keep the app visible for live tracking. The display is kept awake while tracking is active. This version does not collect background location when the app is closed. It shows approximate remaining route distance and an off-route notice, but is not a voice-guided navigation or emergency navigation system. Never interact with the phone while driving.
 
+## Upgrade notes for 0.1.1
+- Fixed imports on Android devices without the SQLite R-tree module. Existing 0.1.0 map files can be imported again: the app rebuilds a compatible copy on the device without changing the downloaded original. This requires extra free storage and may take a minute or longer. A preconverted pack avoids that extra work.
+- Desktop conversion: `python tools/convert_offline_map.py old.offlinemap compatible.offlinemap` (requires Python SQLite with R-tree for the old input).
+- New packs no longer require R-tree. The importer validates the compatible database before replacing an installed pack. The map opens to the current location inside the region, or the region overview; successful imports enable offline-only mode automatically.
+- The public OpenStreetMap tile endpoint has been disabled, including old saved defaults. The map is offline-first; a user-authorized HTTPS tile provider with appropriate attribution is optional. No mirrors are used to bypass an access block.
+- The GPS button opens device location settings if Location is disabled; its label no longer wraps.
+
 ## What actually works offline?
 
 | Capability | With internet | No internet, no local pack | No internet, local pack installed |
 |---|---|---|---|
 | Device GPS location and movement | Yes | Yes, with GPS fix | Yes, with GPS fix |
-| Map roads and labels | Online tiles | Previously cached tiles only (not guaranteed) | Local vector map within the pack |
+| Map roads and labels | Local pack, or optional authorized raster provider | Previously cached configured tiles only (not guaranteed) | Local vector map within the pack |
 | Place search | Local pack or online | Coordinates only | Local named places/addresses |
 | New road routes | Online (or local fallback) | No | Yes, inside pack bounds |
 | Last selected trip | Saved on the phone | Can open saved route | Can open saved route |
@@ -26,11 +33,11 @@ Keep the app visible for live tracking. The display is kept awake while tracking
 | Travel estimates | Engine estimate | Saved estimate | Distance/road-speed estimate |
 | Live traffic, public transit timetable | Not implemented | Not available | Not available |
 
-GPS is satellite-based and can operate without mobile data, although the first fix may take longer. Maps and routes are different: the app needs road/place data before it can compute unfamiliar routes offline. The APK does **not** bundle the worldwide map. Import a map of your locality before going offline. Public OSM raster tiles are cached only through the normal HTTP cache; OfflineMap intentionally does not bulk-download or prefetch these tiles.
+GPS is satellite-based and can operate without mobile data, although the first fix may take longer. Maps and routes are different: the app needs road/place data before it can compute unfamiliar routes offline. The APK does **not** bundle the worldwide map. Import a map of your locality before going offline. The public OpenStreetMap raster tile endpoint is disabled in 0.1.1 after access was blocked. Installed packs are rendered directly even when online. Optional authorized HTTPS raster providers can be configured with attribution; no provider is selected by default, and access errors stop further tile requests instead of being drawn as map images.
 
 ### Create an offline map for your area
 
-The open `.offlinemap` format is a read-only SQLite database containing vector roads/buildings/green areas/water, named places, spatial indexes, and a directed road graph with travel-mode costs. Map data needs to be sourced separately. The included Python 3 tool uses only the standard library.
+The open `.offlinemap` format is a SQLite database containing vector roads/buildings/green areas/water, named places, ordinary portable B-tree extent indexes, and a directed road graph with travel-mode costs. No optional SQLite R-tree extension is required for 0.1.1 packs. Map data needs to be sourced separately. The included Python 3 tool uses only the standard library.
 
 1. Obtain an **OpenStreetMap data extract**, not tile images. For the Philippines, Geofabrik provides regional raw data at https://download.geofabrik.de/asia/philippines.html. Use the attribution and license required by the ODbL.
 2. Use a small municipality, city district or local region extract. If downloading the Philippine .osm.pbf file, install [osmium-tool](https://osmcode.org/osmium-tool/) and crop it first:
@@ -105,15 +112,16 @@ If your environment already has the Android SDK and JDK, you can also build a de
 bash tools/build_apk.sh
 ```
 
-Output: `build/manual/OfflineMap-0.1.0-debug.apk`. This compiles resources and Java, converts classes to DEX, aligns the package and signs it with a local debug keystore. Use a securely managed release signing key for distribution.
+Output: `build/manual/OfflineMap-0.1.1-debug.apk`. This compiles resources and Java, converts classes to DEX, aligns the package and signs it with a local debug keystore. Use a securely managed release signing key for distribution.
 
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 mkdir -p build/test
-javac -d build/test app/src/main/java/com/chuajanice/offlinemap/Geo.java tests/GeoTest.java
+javac -d build/test app/src/main/java/com/chuajanice/offlinemap/Geo.java app/src/main/java/com/chuajanice/offlinemap/PortableBounds.java tests/GeoTest.java tests/PortableBoundsTest.java
 java -cp build/test com.chuajanice.offlinemap.GeoTest
+java -cp build/test com.chuajanice.offlinemap.PortableBoundsTest
 ```
 
 These cover offline pack creation, metadata, named places, road one-way and mode eligibility, spatial indexes, distance/projection calculations, route shape decoding and remaining distance. Compile/signature verification is not the same as testing actual Android GPS, internet APIs, gestures, and offline routing on hardware.

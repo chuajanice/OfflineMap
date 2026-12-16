@@ -21,7 +21,7 @@ final class MapCanvas extends View {
     private final GestureDetector gestures;private final ScaleGestureDetector scaling;
     private final ColorMatrixColorFilter darkFilter;
     double cx=Geo.x(121.0),cy=Geo.y(13.2),zoom=6;
-    boolean dark=false,follow=true;volatile boolean offlineOnly=false,network=true,dead=false;int accent=0xff2266e5;volatile String tileUrl=Services.TILE;
+    boolean dark=false,follow=true;volatile boolean offlineOnly=false,network=true,dead=false;int accent=0xff2266e5;volatile String tileUrl=Services.TILE;String tileCredit="";volatile boolean tileBlocked=false;
     Geo.Point position,display,destination;float accuracy,bearing;boolean hasBearing;
     List<Geo.Route> routes=Collections.emptyList();int selected;OfflinePack pack;List<OfflinePack.Feature> features=Collections.emptyList();
     ValueAnimator markerAnimator;String featureKey="";volatile int featureGeneration;Runnable vectorRequest;
@@ -40,7 +40,17 @@ final class MapCanvas extends View {
         });
     }
     void theme(boolean dark,int accent){this.dark=dark;this.accent=accent;invalidate();}
-    void settings(String url,boolean offline,boolean connected){if(!url.equals(tileUrl)){tileUrl=url;memory.evictAll();failed.clear();}if(offlineOnly!=offline||network!=connected)failed.clear();offlineOnly=offline;network=connected;changed();}
+    void settings(String url,boolean offline,boolean connected){if(Services.blockedPublicTiles(url))url="";if(!url.equals(tileUrl)){tileUrl=url;tileBlocked=false;memory.evictAll();failed.clear();}if(offlineOnly!=offline||network!=connected)failed.clear();offlineOnly=offline;network=connected;changed();}
+    void tileAttribution(String credit){tileCredit=credit;invalidate();}
+    void fitRegion(OfflinePack region){
+        if(region==null)return;
+        if(getWidth()<1||getHeight()<1){post(()->{if(pack==region&&getWidth()>0&&getHeight()>0)fitRegion(region);});return;}
+        setFollow(false);double minX=Geo.x(region.west),maxX=Geo.x(region.east),minY=Geo.y(region.north),maxY=Geo.y(region.south);
+        cx=(minX+maxX)/2;cy=(minY+maxY)/2;
+        double w=Math.max(100,getWidth()-dp(72)),h=Math.max(100,getHeight()-dp(60));
+        zoom=Geo.clamp(Math.log(Math.min(w/Math.max(1e-9,maxX-minX),h/Math.max(1e-9,maxY-minY))/baseTile())/Math.log(2),3,18);
+        changed();
+    }
     void setPack(OfflinePack p){pack=p;features=Collections.emptyList();featureKey="";featureGeneration++;changed();}
     boolean localMap(){return pack!=null&&pack.contains(Geo.point(cx,cy));}
     void setFollow(boolean value){if(follow!=value){follow=value;listener.onFollow(value);}}
@@ -82,7 +92,9 @@ final class MapCanvas extends View {
     }
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);c.drawColor(dark?0xff242b30:0xffe9ede9);
-        if(localMap()){drawVector(c);}else if(!offlineOnly){drawTiles(c);}else{drawGrid(c);labelCenter(c,"No offline map for this area");}
+        if(localMap()){drawVector(c);if(features.isEmpty())labelCenter(c,"Zoom in to see local map details");}
+        else if(!offlineOnly&&!tileUrl.isEmpty()&&!tileBlocked){drawTiles(c);}
+        else {drawGrid(c);labelCenter(c,tileBlocked?"Online provider denied access.\nUse an offline map or check Settings.":pack==null?"Import an offline map\nSettings • Import offline map":"Outside the installed map area");}
         for(int i=routes.size()-1;i>=0;i--)if(i!=selected)drawRoute(c,routes.get(i),dark?0xff73859d:0xff7b94b5,5);
         if(selected>=0&&selected<routes.size())drawRoute(c,routes.get(selected),accent,7);
         if(destination!=null){float x=sx(destination.lon),y=sy(destination.lat);paint.setColor(dark?0xff171f2a:Color.WHITE);c.drawCircle(x,y,dp(10),paint);paint.setColor(0xffdf544c);c.drawCircle(x,y,dp(7),paint);}
@@ -90,7 +102,7 @@ final class MapCanvas extends View {
         drawScale(c);drawAttribution(c);
     }
     void drawGrid(Canvas c){paint.setColor(dark?0xff303a40:0xffd7dedb);paint.setStrokeWidth(1);for(int x=0;x<getWidth();x+=dp(48))c.drawLine(x,0,x,getHeight(),paint);for(int y=0;y<getHeight();y+=dp(48))c.drawLine(0,y,getWidth(),y,paint);}
-    void labelCenter(Canvas c,String s){paint.setColor(dark?0xffb5bfc8:0xff64748b);paint.setTextSize(dp(13));paint.setTextAlign(Paint.Align.CENTER);c.drawText(s,getWidth()/2f,getHeight()/2f,paint);paint.setTextAlign(Paint.Align.LEFT);}
+    void labelCenter(Canvas c,String s){paint.setColor(dark?0xffb5bfc8:0xff64748b);paint.setTextSize(dp(13));paint.setTextAlign(Paint.Align.CENTER);String[] lines=s.split("\\n");for(int i=0;i<lines.length;i++){String line=lines[i];if(paint.measureText(line)>getWidth()-dp(24)){paint.setTextSize(dp(11));}c.drawText(line,getWidth()/2f,getHeight()/2f+(i-(lines.length-1)/2f)*dp(19),paint);}paint.setTextAlign(Paint.Align.LEFT);}
     void drawTiles(Canvas c){
         int z=(int)Math.floor(zoom),n=1<<z;double size=world()/n,centerX=cx*n,centerY=cy*n;
         int x0=(int)Math.floor(centerX-getWidth()/2.0/size),x1=(int)Math.floor(centerX+getWidth()/2.0/size),y0=(int)Math.floor(centerY-getHeight()/2.0/size),y1=(int)Math.floor(centerY+getHeight()/2.0/size);
@@ -104,11 +116,11 @@ final class MapCanvas extends View {
     }
     void fetchTile(String key,String provider,int z,int x,int y){
         String request=provider+"|"+key;
-        if(dead||pending.size()>=14||pending.contains(request)||SystemClock.elapsedRealtime()-failed.getOrDefault(request,-60000L)<15000)return;
+        if(dead||tileBlocked||provider.isEmpty()||Services.blockedPublicTiles(provider)||pending.size()>=14||pending.contains(request)||SystemClock.elapsedRealtime()-failed.getOrDefault(request,-60000L)<15000)return;
         pending.add(request);boolean connected=network;tiles.execute(()->{
-            Bitmap bitmap=null;
-            try{if(dead||offlineOnly||!provider.equals(tileUrl))throw new IOException("Offline mode or provider changed");String u=provider.replace("{z}",""+z).replace("{x}",""+x).replace("{y}",""+y);HttpURLConnection cn=Services.connection(u);try{cn.setUseCaches(true);if(!connected)cn.setRequestProperty("Cache-Control","only-if-cached,max-stale=2147483647");if(cn.getResponseCode()==200){BitmapFactory.Options opts=new BitmapFactory.Options();opts.inPreferredConfig=Bitmap.Config.RGB_565;try(InputStream in=cn.getInputStream()){bitmap=BitmapFactory.decodeStream(in,null,opts);}}}finally{cn.disconnect();}}catch(Exception ignored){}
-            Bitmap result=bitmap;main.post(()->{pending.remove(request);if(dead||!provider.equals(tileUrl))return;if(result!=null){memory.put(key,result);failed.remove(request);}else{if(failed.size()>300)failed.clear();failed.put(request,SystemClock.elapsedRealtime());}invalidate();});
+            Bitmap bitmap=null;boolean denied=false;
+            try{if(dead||offlineOnly||tileBlocked||!provider.equals(tileUrl))throw new IOException("Offline mode or provider changed");String u=provider.replace("{z}",""+z).replace("{x}",""+x).replace("{y}",""+y);HttpURLConnection cn=Services.connection(u);try{cn.setUseCaches(true);if(!connected)cn.setRequestProperty("Cache-Control","only-if-cached,max-stale=2147483647");int code=cn.getResponseCode();if(code==401||code==403||code==429){denied=true;}else if(code==200&&cn.getContentType()!=null&&cn.getContentType().startsWith("image/")){BitmapFactory.Options opts=new BitmapFactory.Options();opts.inPreferredConfig=Bitmap.Config.RGB_565;try(InputStream in=cn.getInputStream()){bitmap=BitmapFactory.decodeStream(in,null,opts);}}}finally{cn.disconnect();}}catch(Exception ignored){}
+            Bitmap result=bitmap;boolean blocked=denied;main.post(()->{pending.remove(request);if(dead||!provider.equals(tileUrl))return;if(blocked){tileBlocked=true;memory.evictAll();failed.clear();invalidate();return;}if(tileBlocked)return;if(result!=null){memory.put(key,result);failed.remove(request);}else{if(failed.size()>300)failed.clear();failed.put(request,SystemClock.elapsedRealtime());}invalidate();});
         });
     }
     void drawVector(Canvas c){
@@ -120,6 +132,6 @@ final class MapCanvas extends View {
     void drawRoute(Canvas c,Geo.Route route,int color,int width){Path p=path(route.points);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStyle(Paint.Style.STROKE);paint.setColor(dark?0xffe5eaf0:Color.WHITE);paint.setStrokeWidth(dp(width+3));c.drawPath(p,paint);paint.setColor(color);paint.setStrokeWidth(dp(width));c.drawPath(p,paint);paint.setStyle(Paint.Style.FILL);}
     void drawLocation(Canvas c){float x=sx(display.lon),y=sy(display.lat);float radius=(float)(accuracy*world()/(2*Math.PI*6378137*Math.cos(Math.toRadians(display.lat))));paint.setColor((accent&0x00ffffff)|0x25000000);c.drawCircle(x,y,Math.min(dp(180),Math.max(dp(10),radius)),paint);if(hasBearing){c.save();c.rotate(bearing,x,y);paint.setColor(accent);Path cone=new Path();cone.moveTo(x,y-dp(20));cone.lineTo(x-dp(7),y-dp(5));cone.lineTo(x+dp(7),y-dp(5));cone.close();c.drawPath(cone,paint);c.restore();}paint.setColor(Color.WHITE);c.drawCircle(x,y,dp(9),paint);paint.setColor(accent);c.drawCircle(x,y,dp(6.5f),paint);}
     void drawScale(Canvas c){Geo.Point p=Geo.point(cx,cy);double meters=dp(80)/world()*2*Math.PI*6378137*Math.cos(Math.toRadians(p.lat));double pow=Math.pow(10,Math.floor(Math.log10(meters)));double round=meters/pow>=5?5*pow:meters/pow>=2?2*pow:pow;float px=(float)(dp(80)*round/meters);float x=dp(12),y=getHeight()-dp(34);paint.setColor(dark?0xffeeeeee:0xff344252);paint.setStrokeWidth(dp(2));c.drawLine(x,y,x+px,y,paint);c.drawLine(x,y-dp(4),x,y,paint);c.drawLine(x+px,y-dp(4),x+px,y,paint);paint.setTextSize(dp(10));c.drawText(round>=1000?(round/1000)+" km":(int)round+" m",x,y-dp(5),paint);}
-    void drawAttribution(Canvas c){String text="© OpenStreetMap contributors";paint.setTextSize(dp(10));float w=paint.measureText(text)+dp(14),y=getHeight()-dp(4);paint.setColor(dark?0xcc16202b:0xddffffff);c.drawRoundRect(new RectF(dp(4),y-dp(16),dp(4)+w,y),dp(5),dp(5),paint);paint.setColor(dark?Color.WHITE:0xff475569);c.drawText(text,dp(10),y-dp(4),paint);}
+    void drawAttribution(Canvas c){String text=(!localMap()&&!tileUrl.isEmpty()&&!tileBlocked&&!tileCredit.isEmpty())?tileCredit:"© OpenStreetMap contributors";paint.setTextSize(dp(10));while(text.length()>3&&paint.measureText(text)>getWidth()-dp(24))text=text.substring(0,text.length()-4)+"…";float w=paint.measureText(text)+dp(14),y=getHeight()-dp(4);paint.setColor(dark?0xcc16202b:0xddffffff);c.drawRoundRect(new RectF(dp(4),y-dp(16),dp(4)+w,y),dp(5),dp(5),paint);paint.setColor(dark?Color.WHITE:0xff475569);c.drawText(text,dp(10),y-dp(4),paint);}
     void shutdown(){dead=true;if(markerAnimator!=null)markerAnimator.cancel();main.removeCallbacksAndMessages(null);tiles.shutdownNow();vector.shutdownNow();}
 }

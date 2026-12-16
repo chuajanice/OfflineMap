@@ -10,13 +10,18 @@ import java.util.*;
 import org.json.*;
 
 final class Services {
-    static final String TILE="https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    static final String TILE=""; // raster providers must be explicitly configured
     static final String SEARCH="https://photon.komoot.io/api/";
     static final String ROUTE="https://valhalla1.openstreetmap.de/route";
-    static final String AGENT="OfflineMap/0.1.0 (Android; https://github.com/chuajanice/OfflineMap)";
+    static final String AGENT="OfflineMap/0.1.1 (Android; https://github.com/chuajanice/OfflineMap)";
     private static long lastSearch;
     static boolean online(Context c){ConnectivityManager cm=(ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);Network n=cm.getActiveNetwork();NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);}
-    static void installCache(Context c){try{if(HttpResponseCache.getInstalled()==null)HttpResponseCache.install(new File(c.getCacheDir(),"http"),100L*1024*1024);}catch(IOException ignored){}}
+    static void installCache(Context c){try{if(HttpResponseCache.getInstalled()==null)HttpResponseCache.install(new File(c.getCacheDir(),"http-v2"),100L*1024*1024);}catch(IOException ignored){}}
+    static boolean blockedPublicTiles(String url){
+        String host=android.net.Uri.parse(url).getHost();
+        if(host==null)return false;host=host.toLowerCase(Locale.ROOT);
+        return host.equals("tile.openstreetmap.org")||host.endsWith(".tile.openstreetmap.org");
+    }
     static HttpURLConnection connection(String url)throws IOException{
         URL u=new URL(url);if(!u.getProtocol().equals("https"))throw new IOException("Use an HTTPS provider URL.");
         HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setRequestProperty("User-Agent",AGENT);c.setRequestProperty("X-Client-Id","chuajanice-OfflineMap");c.setInstanceFollowRedirects(false);return c;
