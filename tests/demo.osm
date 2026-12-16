@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="synthetic-test">
+ <node id="1" lat="10.0000" lon="120.0000"><tag k="name" v="Fixture Barangay"/><tag k="place" v="village"/></node>
+ <node id="2" lat="10.0000" lon="120.0010"/>
+ <node id="3" lat="10.0010" lon="120.0010"><tag k="name" v="Fixture Destination"/><tag k="amenity" v="school"/></node>
+ <node id="4" lat="10.0010" lon="120.0000"/>
+ <way id="21"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="name" v="First Road"/><tag k="oneway" v="yes"/></way>
+ <way id="22"><nd ref="1"/><nd ref="4"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="name" v="Second Road"/></way>
+ <way id="23"><nd ref="1"/><nd ref="3"/><tag k="highway" v="footway"/><tag k="name" v="Footpath"/></way>
+</osm>

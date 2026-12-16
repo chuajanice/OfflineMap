@@ -1,0 +1,8 @@
+.gradle/
+**/build/
+local.properties
+*.iml
+*.jks
+*.apk
+*.offlinemap
+__pycache__/
